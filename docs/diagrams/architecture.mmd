@@ -1,0 +1,13 @@
+flowchart LR
+    C[Clients: WSP, other callers] -->|HTTPS| LB[api-lb nginx / product nginx]
+    LB -->|least_conn per request| API1[api #1]
+    LB --> API2[api #N]
+    API1 & API2 -->|publish / cancel / KV| N1[(nats-1)]
+    N1 <-->|Raft R3, prod only| N2[(nats-2)]
+    N1 <-->|prod only| N3[(nats-3)]
+    W1[piper #1] -->|fetch / ack / KV heartbeat| N1
+    W2[piper #N] --> N1
+    W1 -->|POST audio to the waiting api| API1
+    W2 -->|POST audio| API2
+    INIT[voices-init] -->|download + verify models| VOL[(voice models volume)]
+    VOL --> W1 & W2

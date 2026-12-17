@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> queued: publish (stream limits checked)
+    queued --> processing: worker fetch
+    processing --> [*]: delivered to api, ack (removed)
+    processing --> queued: nak or ack wait expired (worker died), deliveries left
+    processing --> [*]: failed (failure sent to api, term)
+    queued --> [*]: cancelled (timeout / client disconnect, message deleted)
+    processing --> [*]: cancelled (api answers 410, worker acks)

@@ -1,0 +1,307 @@
+openapi: 3.1.0
+info:
+  title: cc-tts
+  version: 0.9.0
+  description: |
+    Reference self-hosted text-to-speech API (Piper workers, NATS JetStream queue, nginx load balancer). See SPEC.md for behaviour.
+    Public routes only, reached over HTTPS through api-lb (development) or the product nginx (production). The internal callback endpoints (SPEC §6.2) are not part of this contract.
+servers:
+  - url: https://localhost:8443
+security:
+  - ApiKeyHeader: []
+  - BearerAuth: []
+tags:
+  - name: health
+    description: Liveness and readiness probes (unauthenticated)
+  - name: voices
+    description: Voice discovery
+  - name: synthesis
+    description: Synchronous text-to-speech
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness
+      operationId: getHealth
+      security: []
+      responses:
+        "200":
+          description: Process is running
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness (queue reachable, instance registered and below its pending cap, at least one live worker)
+      operationId: getReadiness
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readiness" }
+
+  /v1/voices:
+    get:
+      tags: [voices]
+      summary: List available voices for a language
+      operationId: listVoices
+      parameters:
+        - name: lang
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/Lang" }
+      responses:
+        "200":
+          description: Voices sorted by id
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/V2Voice" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/synthesize:
+    post:
+      tags: [synthesis]
+      summary: Synthesize text and wait for the audio
+      operationId: synthesize
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SynthesisRequest" }
+            examples:
+              german:
+                value: { text: "Guten Tag, wie kann ich Ihnen helfen?", lang: de_de, voice: female }
+              g711Announcement:
+                value: { text: "Bitte haben Sie einen Moment Geduld.", lang: "de-DE", voice: "de_DE-thorsten-medium", encoding: alaw }
+              g722LegAnnouncement:
+                value: { text: "Bitte haben Sie einen Moment Geduld.", lang: "de-DE", sampleRate: 16000 }
+      responses:
+        "200":
+          description: Audio file
+          headers:
+            X-TTS-Voice:
+              schema: { type: string }
+              description: Resolved voice id
+            X-TTS-Sample-Rate:
+              schema: { type: integer }
+            X-TTS-Encoding:
+              schema: { $ref: "#/components/schemas/Encoding" }
+            X-TTS-Job-Id:
+              schema: { type: string, format: uuid }
+              description: For log correlation only
+            X-Request-Id: { $ref: "#/components/headers/RequestId" }
+          content:
+            audio/wav:
+              schema: { type: string, format: binary }
+            audio/ogg:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "502": { $ref: "#/components/responses/WorkerError" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504": { $ref: "#/components/responses/Timeout" }
+
+components:
+  securitySchemes:
+    ApiKeyHeader:
+      type: apiKey
+      in: header
+      name: x-api-key
+    BearerAuth:
+      type: http
+      scheme: bearer
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying
+      schema: { type: integer, minimum: 1 }
+    RequestId:
+      schema: { type: string }
+
+  schemas:
+    Lang:
+      description: "de_de | de-DE | de (case-insensitive) or cc-web-common tts.Lang number (1=en_gb, 2=de_de, 3=es_es)"
+      oneOf:
+        - type: string
+          pattern: "^[A-Za-z]{2}([_-][A-Za-z]{2})?$"
+        - type: integer
+          enum: [1, 2, 3]
+
+    Gender:
+      type: string
+      enum: [male, female]
+
+    V2Voice:
+      type: object
+      additionalProperties: false
+      required: [code, voice, gender]
+      properties:
+        code: { type: string, examples: ["de-DE"] }
+        voice: { type: string, examples: ["de_DE-thorsten-medium"] }
+        gender: { $ref: "#/components/schemas/Gender" }
+
+    Format:
+      type: string
+      enum: [wav, ogg]
+
+    Encoding:
+      type: string
+      description: G.722 encoding is deferred; use pcm16 at 16000 Hz for G.722 legs.
+      enum: [pcm16, mulaw, alaw]
+
+    SynthesisRequest:
+      type: object
+      additionalProperties: false
+      required: [text, lang]
+      description: Allowed format/encoding/sampleRate combinations are defined in SPEC §4.4.1; other combinations return 400.
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: Plain text; max length is MAX_TEXT_LENGTH (413 when exceeded)
+        lang: { $ref: "#/components/schemas/Lang" }
+        voice:
+          description: Voice id, gender name, or gender number (1=male, 2=female)
+          oneOf:
+            - type: string
+              minLength: 1
+            - type: integer
+              enum: [1, 2]
+        format:
+          allOf: [{ $ref: "#/components/schemas/Format" }]
+          default: wav
+        encoding:
+          allOf: [{ $ref: "#/components/schemas/Encoding" }]
+          description: wav only (default pcm16); must be omitted when format is ogg
+        sampleRate:
+          type: integer
+          enum: [8000, 16000, 22050, 24000, 48000]
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+          default: 1.0
+
+    Readiness:
+      type: object
+      required: [status, instance, workers, queue]
+      properties:
+        status: { type: string, enum: [ready, not_ready] }
+        instance:
+          type: object
+          required: [pending, maxPending]
+          properties:
+            pending: { type: integer, minimum: 0 }
+            maxPending: { type: integer, minimum: 0 }
+        workers:
+          type: object
+          required: [live, slots]
+          properties:
+            live: { type: integer, minimum: 0 }
+            slots: { type: integer, minimum: 0 }
+        queue:
+          type: object
+          required: [queued, processing, maxQueue, maxInFlight]
+          properties:
+            queued: { type: integer, minimum: 0 }
+            processing: { type: integer, minimum: 0 }
+            maxQueue: { type: integer, minimum: 0 }
+            maxInFlight: { type: integer, minimum: 0 }
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum:
+            - bad_request
+            - unauthorized
+            - not_found
+            - method_not_allowed
+            - text_too_long
+            - unsupported_media_type
+            - unsupported_language
+            - voice_unavailable
+            - queue_full
+            - rate_limited
+            - worker_error
+            - unavailable
+            - queue_timeout
+        message: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid API key
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: Text or body too large
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnsupportedMediaType:
+      description: Body is not JSON
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unprocessable:
+      description: Unsupported language or unavailable voice
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: Queue full, per-key rate limit exceeded, or too many failed auth attempts
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    WorkerError:
+      description: Synthesis failed after MAX_ATTEMPTS or failed non-retryably
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unavailable:
+      description: Not queued (no live workers, queue unavailable, or this API instance at its pending cap). Safe to retry.
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Timeout:
+      description: Queued, but no result within SYNC_WAIT_TIMEOUT_MS; the job was cancelled (error queue_timeout)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

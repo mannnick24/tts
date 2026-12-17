@@ -1,0 +1,16 @@
+sequenceDiagram
+    participant C as Client
+    participant L as api-lb
+    participant A as api-1
+    participant N as NATS JetStream
+    participant W as piper
+    C->>L: POST /v1/synthesize
+    L->>A: least_conn
+    A->>N: publish (text, settings, which api is waiting)
+    W->>N: fetch → request
+    W->>N: KV lookup → api address
+    W->>W: synthesise + encode
+    W->>A: POST audio (internal port, shared token)
+    A-->>L: 200 audio/wav (complete file)
+    L-->>C: 200 audio/wav
+    W->>N: ack (request removed)

@@ -1,0 +1,42 @@
+{
+  "baseUrl": "http://localhost:8080",
+  "lang": "de_de",
+  "voices": [],
+  "textLength": { "min": 20, "max": 400 },
+  "maxTextLength": 1000,
+  "tooLongExtra": 200,
+  "mix": { "valid": 80, "empty": 5, "tooLong": 5, "invalid": 7, "edge": 3 },
+  "outputs": [
+    { "format": "wav", "encoding": "pcm16", "sampleRate": 8000, "weight": 5 },
+    { "format": "wav", "encoding": "pcm16", "sampleRate": 16000, "weight": 2 },
+    { "format": "wav", "encoding": "alaw", "weight": 2 },
+    { "format": "wav", "encoding": "mulaw", "weight": 1 },
+    { "format": "ogg", "weight": 1 }
+  ],
+  "speeds": [0.8, 1, 1, 1.2],
+  "invalidCases": { "missingApiKey": 0 },
+  "stages": [
+    { "durationSec": 60, "rps": 1, "rampToRps": 5 },
+    { "durationSec": 300, "rps": 5 },
+    { "durationSec": 60, "rps": 5, "rampToRps": 15 },
+    { "durationSec": 120, "rps": 15 },
+    { "durationSec": 60, "rps": 1 }
+  ],
+  "maxInFlight": 100,
+  "timeoutMs": 40000,
+  "validateSampleRate": 0.2,
+  "acceptBackpressure": true,
+  "reportIntervalSec": 10,
+  "seed": 42,
+  "outDir": "loadtest-results",
+  "saveSamples": { "max": 10 },
+  "metrics": {
+    "targets": [
+      { "name": "api", "url": "http://localhost:9091/metrics" },
+      { "name": "queue", "url": "http://localhost:8081/metrics" },
+      { "name": "piper", "url": "http://localhost:9092/metrics" }
+    ],
+    "timeoutMs": 5000
+  },
+  "thresholds": { "maxFailureRate": 0, "maxP95Ms": 5000 }
+}
